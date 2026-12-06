@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -94,5 +96,35 @@ func TestPairingLockout(t *testing.T) {
 	activePair.expires = time.Now().Add(-time.Second)
 	if _, err := finishPairing(p.id, "x", repeat("e", 32), repeat("0", 64), "fp", nil); err != errNoPairing {
 		t.Fatal("expired pairing must be refused:", err)
+	}
+}
+
+func TestReadTemperatureLGFallback(t *testing.T) {
+	root := t.TempDir()
+	defer func(old string) { sysfsRoot = old }(sysfsRoot)
+	sysfsRoot = root
+	if readTemperature() != nil {
+		t.Fatal("no sources must give nil")
+	}
+	write := func(p, v string) {
+		full := root + p
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("/proc/lg/pm/temperature", "54\n")
+	if v := readTemperature(); v == nil || *v != 54 {
+		t.Fatalf("pm fallback: %v", v)
+	}
+	write("/proc/thermalinfo/soc_temperature", "53\n")
+	if v := readTemperature(); v == nil || *v != 53 {
+		t.Fatalf("soc_temperature should win: %v", v)
+	}
+	write("/sys/class/thermal/thermal_zone0/temp", "61500\n")
+	if v := readTemperature(); v == nil || *v != 61.5 {
+		t.Fatalf("thermal zones should win: %v", v)
 	}
 }

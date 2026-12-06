@@ -339,7 +339,29 @@ func readText(p string) (string, bool) {
 	return string(b), true
 }
 
+// LG keeps the SoC temperature in its own /proc files on TVs that have no
+// standard thermal zones (e.g. the 2023 G3): plain integers in °C.
+var lgTemperatureFiles = []string{
+	"/proc/thermalinfo/soc_temperature",
+	"/proc/lg/pm/temperature",
+}
+
+func parseTemperature(raw string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil {
+		return 0, false
+	}
+	if v > 1000 || v < -1000 { // millidegrees
+		v /= 1000
+	}
+	if v <= -40 || v >= 150 { // implausible
+		return 0, false
+	}
+	return float64(int(v*10+0.5)) / 10, true
+}
+
 func readTemperature() *float64 {
+	// Standard Linux thermal zones: report the hottest.
 	zones, _ := filepath.Glob(sysfsRoot + "/sys/class/thermal/thermal_zone*/temp")
 	var max *float64
 	for _, z := range zones {
@@ -347,22 +369,23 @@ func readTemperature() *float64 {
 		if err != nil {
 			continue
 		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-		if err != nil {
-			continue
-		}
-		if v > 1000 || v < -1000 {
-			v /= 1000
-		}
-		if v <= -40 || v >= 150 {
-			continue
-		}
-		if max == nil || v > *max {
-			vv := float64(int(v*10+0.5)) / 10
+		if v, ok := parseTemperature(string(b)); ok && (max == nil || v > *max) {
+			vv := v
 			max = &vv
 		}
 	}
-	return max
+	if max != nil {
+		return max
+	}
+	// LG-specific fallbacks, first readable one wins.
+	for _, f := range lgTemperatureFiles {
+		if raw, ok := readText(f); ok {
+			if v, ok := parseTemperature(raw); ok {
+				return &v
+			}
+		}
+	}
+	return nil
 }
 
 type Memory struct {
