@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -13,10 +14,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
       - run: make test
       - run: make build
-      - name: Run the ARM build under emulation
+      - name: Register ARM emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm,arm64
+      - name: Run the ARM builds
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
-          qemu-arm-static dist/bin/hassbridge-linux-arm version
-          qemu-aarch64-static dist/bin/hassbridge-linux-arm64 version
+          dist/bin/hassbridge-linux-arm version
+          dist/bin/hassbridge-linux-arm64 version
