@@ -122,6 +122,9 @@ The [ha-webos-bridge README](https://github.com/synackray/ha-webos-bridge#stayin
 | `GET /screenshot?width=&height=&method=` | JPEG |
 | `POST /toast` `{"message"}` | |
 | `POST /keep-awake` `{"enabled"}` | Always Ready on/off |
+| `GET /apps` | Visible apps: `[{"id","title"}]`, sorted by title |
+| `POST /power-on` | Wake the screen from Active Standby (`power/powerOn`) or Screen Off (`turnOnScreen`); waits for `Active` |
+| `POST /launch` `{"app_id","wake"?,"params"?}` | Open an app; with `wake` (default true) powers on first and waits for `Active` |
 | `POST /reboot` | |
 | `POST /luna` `{"uri","payload","app_id"?,"timeout"?}` | Subject to `lunaAllow` |
 | `POST /exec` `{"command","timeout"?}` | Only with `allowShell` |

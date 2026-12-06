@@ -237,6 +237,53 @@ func (s *server) routes() http.Handler {
 		writeJSONResp(w, 200, map[string]any{"keep_awake": truthy(v), "raw": v})
 	})))
 
+	mux.HandleFunc("/apps", method("GET", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		apps, err := listApps()
+		if err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"apps": apps})
+	})))
+
+	mux.HandleFunc("/power-on", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		woke, err := powerOn()
+		if err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"woke": woke, "state": currentPowerState()})
+	})))
+
+	appIDRe := regexp.MustCompile(`^[A-Za-z0-9][\w.\-]{0,127}$`)
+	mux.HandleFunc("/launch", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			AppID  string         `json:"app_id"`
+			Wake   *bool          `json:"wake"`
+			Params map[string]any `json:"params"`
+		}
+		if !readBody(w, r, &b) {
+			return
+		}
+		if !appIDRe.MatchString(b.AppID) {
+			errResp(w, 400, "app_id must be an app id like org.moonfin.webos")
+			return
+		}
+		woke := false
+		if b.Wake == nil || *b.Wake {
+			var err error
+			if woke, err = powerOn(); err != nil {
+				errResp(w, http.StatusBadGateway, "waking the TV: "+err.Error())
+				return
+			}
+		}
+		if err := launchApp(b.AppID, b.Params); err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"ok": true, "woke": woke, "state": currentPowerState()})
+	})))
+
 	lunaURI := regexp.MustCompile(`^(luna|palm)://[\w.\-]+/.+`)
 	mux.HandleFunc("/luna", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

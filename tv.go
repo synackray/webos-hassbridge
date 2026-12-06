@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -648,6 +649,110 @@ func getState(cfg Config) map[string]any {
 		"uptime_s":      uptime,
 		"storage":       readStorage(cfg.StoragePath),
 	}
+}
+
+/* ----------------------------------------------------------- apps & power */
+
+type AppInfo struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// listApps returns the apps a person can see on the home screen, by title.
+func listApps() ([]AppInfo, error) {
+	res, err := lunaAny([]string{
+		"luna://com.webos.applicationManager/listApps",
+		"luna://com.webos.service.applicationmanager/listApps",
+	}, nil, lunaOpts{})
+	if err != nil {
+		return nil, err
+	}
+	var out []AppInfo
+	apps, _ := res["apps"].([]any)
+	for _, a := range apps {
+		am, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := am["id"].(string)
+		title, _ := am["title"].(string)
+		if id == "" || title == "" {
+			continue
+		}
+		if v, ok := am["visible"].(bool); ok && !v {
+			continue // system services and hidden helpers
+		}
+		out = append(out, AppInfo{ID: id, Title: title})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti, tj := strings.ToLower(out[i].Title), strings.ToLower(out[j].Title)
+		if ti == tj {
+			return out[i].ID < out[j].ID
+		}
+		return ti < tj
+	})
+	return out, nil
+}
+
+func currentPowerState() string {
+	p, _ := live.snapshot()
+	if p == nil || p.State == nil {
+		return ""
+	}
+	return *p.State
+}
+
+// waitForActive waits for the power subscription to report "Active".
+func waitForActive(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if currentPowerState() == "Active" {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return currentPowerState() == "Active"
+}
+
+// powerOn brings the screen back from Active Standby (power/powerOn) or from
+// Screen Off (turnOnScreen). Returns whether it had to wake anything.
+func powerOn() (bool, error) {
+	switch currentPowerState() {
+	case "Active Standby":
+		if _, err := luna("luna://com.webos.service.tvpower/power/powerOn",
+			map[string]any{"reason": "remoteKey"}, lunaOpts{strict: true}); err != nil {
+			return false, err
+		}
+	case "Screen Off":
+		if _, err := luna("luna://com.webos.service.tvpower/power/turnOnScreen",
+			map[string]any{}, lunaOpts{strict: true}); err != nil {
+			return false, err
+		}
+	default:
+		// Active, Screen Saver (launching an app dismisses it; turnOnScreen
+		// refuses there), or unknown: nothing to wake.
+		return false, nil
+	}
+	logf("woke TV from %s", currentPowerState())
+	if !waitForActive(20 * time.Second) {
+		return true, errors.New("TV did not report Active within 20 s")
+	}
+	return true, nil
+}
+
+func launchApp(id string, params map[string]any) error {
+	payload := map[string]any{"id": id}
+	if len(params) > 0 {
+		payload["params"] = params
+	}
+	_, err := lunaAny([]string{
+		"luna://com.webos.applicationManager/launch",
+		"luna://com.webos.service.applicationmanager/launch",
+	}, payload, lunaOpts{})
+	if err == nil {
+		logf("launched %s", id)
+	}
+	return err
 }
 
 /* ---------------------------------------------------------------- actions */
