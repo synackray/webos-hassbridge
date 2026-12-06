@@ -1,0 +1,13 @@
+#!/bin/sh
+# Started at boot by Homebrew Channel (run-parts /var/lib/webosbrew/init.d).
+# Installed as /var/lib/webosbrew/init.d/hassbridge
+DIR=/home/root/hassbridge
+[ -x "$DIR/hassbridge" ] || exit 0
+[ -f "$DIR/disabled" ] && exit 0
+
+if [ -f /tmp/hassbridge.pid ] && kill -0 "$(cat /tmp/hassbridge.pid)" 2>/dev/null; then
+  exit 0   # already running
+fi
+
+nohup sh "$DIR/run.sh" > /dev/null 2>&1 &
+exit 0
