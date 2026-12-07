@@ -124,7 +124,10 @@ The [ha-webos-bridge README](https://github.com/synackray/ha-webos-bridge#stayin
 | `POST /keep-awake` `{"enabled"}` | Always Ready on/off |
 | `GET /apps` | Visible apps: `[{"id","title"}]`, sorted by title |
 | `POST /power-on` | Wake the screen from Active Standby (`power/powerOn`) or Screen Off (`turnOnScreen`); waits for `Active` |
-| `POST /launch` `{"app_id","wake"?,"params"?}` | Open an app; with `wake` (default true) powers on first and waits for `Active` |
+| `POST /launch` `{"app_id","wake"?,"guard"?,"reclaim"?,"params"?}` | Open an app; with `wake` (default true) powers on first and waits for `Active`. After a wake (or with `guard`) it watches the foreground for 6 s and relaunches when focus is taken: `reclaim` is `home` (default: only from the home screen, i.e. `com.webos.app.home` or the app set by Homebrew Channel's home chooser), `any` or `off`. Answers with `opened`, `relaunched` and `displaced_by` |
+| `GET /inputs` | HDMI inputs: `[{"id","label","app_id","connected"}]` |
+| `POST /power-off` | Standby (`power/powerOff`). Never the full `shutDown` |
+| `POST /volume` `{"action":"up"\|"down"\|"mute"\|"set","mute"?,"level"?}` | Volume step, mute, or level; answers with the new `audio` state |
 | `POST /reboot` | |
 | `POST /luna` `{"uri","payload","app_id"?,"timeout"?}` | Subject to `lunaAllow` |
 | `POST /exec` `{"command","timeout"?}` | Only with `allowShell` |

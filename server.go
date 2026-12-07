@@ -255,12 +255,67 @@ func (s *server) routes() http.Handler {
 		writeJSONResp(w, 200, map[string]any{"woke": woke, "state": currentPowerState()})
 	})))
 
+	mux.HandleFunc("/inputs", method("GET", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		inputs, err := listInputs()
+		if err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"inputs": inputs})
+	})))
+
+	mux.HandleFunc("/power-off", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		if err := powerOff(); err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]bool{"ok": true})
+	})))
+
+	mux.HandleFunc("/volume", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Action string `json:"action"` // up | down | mute | set
+			Mute   *bool  `json:"mute"`
+			Level  *int   `json:"level"`
+		}
+		if !readBody(w, r, &b) {
+			return
+		}
+		var err error
+		switch b.Action {
+		case "up", "down":
+			err = volumeStep(b.Action == "up")
+		case "mute":
+			if b.Mute == nil {
+				errResp(w, 400, "mute must be true or false")
+				return
+			}
+			err = setMute(*b.Mute)
+		case "set":
+			if b.Level == nil || *b.Level < 0 || *b.Level > 100 {
+				errResp(w, 400, "level must be 0-100")
+				return
+			}
+			err = setVolume(*b.Level)
+		default:
+			errResp(w, 400, "action must be up, down, mute or set")
+			return
+		}
+		if err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"ok": true, "audio": readAudio()})
+	})))
+
 	appIDRe := regexp.MustCompile(`^[A-Za-z0-9][\w.\-]{0,127}$`)
 	mux.HandleFunc("/launch", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			AppID  string         `json:"app_id"`
-			Wake   *bool          `json:"wake"`
-			Params map[string]any `json:"params"`
+			AppID   string         `json:"app_id"`
+			Wake    *bool          `json:"wake"`
+			Guard   bool           `json:"guard"`   // the client just woke the TV itself (Wake-on-LAN)
+			Reclaim string         `json:"reclaim"` // home (default) | any | off
+			Params  map[string]any `json:"params"`
 		}
 		if !readBody(w, r, &b) {
 			return
@@ -281,7 +336,18 @@ func (s *server) routes() http.Handler {
 			errResp(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		writeJSONResp(w, 200, map[string]any{"ok": true, "woke": woke, "state": currentPowerState()})
+		switch b.Reclaim {
+		case "", "home", "any", "off":
+		default:
+			errResp(w, 400, "reclaim must be home, any or off")
+			return
+		}
+		resp := map[string]any{"ok": true, "woke": woke, "state": currentPowerState()}
+		if woke || b.Guard {
+			o := guardFocus(b.AppID, b.Params, b.Reclaim, 6*time.Second, 2)
+			resp["opened"], resp["relaunched"], resp["displaced_by"] = o.Opened, o.Relaunched, o.DisplacedBy
+		}
+		writeJSONResp(w, 200, resp)
 	})))
 
 	lunaURI := regexp.MustCompile(`^(luna|palm)://[\w.\-]+/.+`)

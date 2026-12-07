@@ -545,6 +545,7 @@ func getInfo(cfg Config) map[string]any {
 		"device_id":      id,
 		"hostname":       host,
 		"allow_shell":    cfg.AllowShell,
+		"home_apps":      sortedKeys(homeApps()),
 	}
 	if sys["modelName"] != nil {
 		infoCache = info // only cache a complete answer
@@ -648,6 +649,7 @@ func getState(cfg Config) map[string]any {
 		"boot_time":     readBootTime(),
 		"uptime_s":      uptime,
 		"storage":       readStorage(cfg.StoragePath),
+		"audio":         readAudio(),
 	}
 }
 
@@ -740,6 +742,101 @@ func powerOn() (bool, error) {
 	return true, nil
 }
 
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func currentApp() string {
+	_, a := live.snapshot()
+	if a == nil {
+		return ""
+	}
+	return a.ID
+}
+
+// The home screen: LG's own, plus whatever Homebrew Channel's home chooser
+// (org.webosbrew.homechooser) made the home app, e.g. Luma.
+var homeChooserFile = envOr("HASSBRIDGE_HOME_FILE", "/var/lib/webosbrew/homechooser/home")
+
+func homeApps() map[string]bool {
+	apps := map[string]bool{"com.webos.app.home": true}
+	if b, err := os.ReadFile(homeChooserFile); err == nil {
+		if id := strings.TrimSpace(string(b)); id != "" {
+			apps[id] = true
+		}
+	}
+	return apps
+}
+
+type LaunchOutcome struct {
+	Opened      bool   `json:"opened"`       // the app reached the foreground
+	Relaunched  int    `json:"relaunched"`   // times we took focus back
+	DisplacedBy string `json:"displaced_by"` // what holds focus at the end, if not the app
+}
+
+// guardFocus runs after a wake. Home-screen launchers (LG's, or e.g. Luma via
+// the home chooser) reopen themselves when the TV wakes, a moment after our
+// launch. For a short window, watch the foreground app and relaunch the
+// target when focus goes to something we should reclaim from:
+//
+//	reclaim "home": only from a home-screen app (default)
+//	reclaim "any":  from any app
+//	reclaim "off":  never; just report
+func guardFocus(id string, params map[string]any, reclaim string, window time.Duration, maxRelaunch int) LaunchOutcome {
+	home := homeApps()
+	shouldReclaim := func(cur string) bool {
+		switch reclaim {
+		case "off":
+			return false
+		case "any":
+			return cur != ""
+		default:
+			return home[cur]
+		}
+	}
+	var out LaunchOutcome
+	seenNow := false
+	deadline := time.Now().Add(window)
+	for time.Now().Before(deadline) {
+		cur := currentApp()
+		switch {
+		case cur == id:
+			out.Opened, seenNow = true, true
+		case seenNow && shouldReclaim(cur) && out.Relaunched < maxRelaunch:
+			logf("%s took focus from %s after wake; relaunching", cur, id)
+			if launchApp(id, params) != nil {
+				out.Relaunched = maxRelaunch // launching fails: stop trying
+				continue
+			}
+			out.Relaunched++
+			seenNow = false
+			deadline = time.Now().Add(window) // give the relaunch its own window
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !out.Opened && shouldReclaim(currentApp()) && out.Relaunched < maxRelaunch {
+		logf("%s never reached the foreground after wake; launching again", id)
+		if launchApp(id, params) == nil {
+			out.Relaunched++
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+				if currentApp() == id {
+					out.Opened = true
+					break
+				}
+			}
+		}
+	}
+	if cur := currentApp(); cur != id {
+		out.DisplacedBy = cur
+	}
+	return out
+}
+
 func launchApp(id string, params map[string]any) error {
 	payload := map[string]any{"id": id}
 	if len(params) > 0 {
@@ -752,6 +849,129 @@ func launchApp(id string, params map[string]any) error {
 	if err == nil {
 		logf("launched %s", id)
 	}
+	return err
+}
+
+/* ---------------------------------------------------------- audio & inputs */
+
+type AudioState struct {
+	Volume     int    `json:"volume"`
+	Max        int    `json:"max"`
+	Muted      bool   `json:"muted"`
+	Output     string `json:"output"`
+	LevelKnown bool   `json:"level_known"` // false when an external device (ARC/optical) owns the level
+}
+
+func numberOf(v any) (int, bool) {
+	switch t := v.(type) {
+	case float64:
+		return int(t), true
+	case string:
+		n, err := strconv.Atoi(t)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func readAudio() *AudioState {
+	res, err := lunaAny([]string{
+		"luna://com.webos.service.audio/master/getVolume",
+		"luna://com.webos.audio/getVolume",
+	}, map[string]any{}, lunaOpts{timeout: 5 * time.Second})
+	if err != nil {
+		return nil
+	}
+	src := res
+	if vs, ok := res["volumeStatus"].(map[string]any); ok { // webOS 5+
+		src = vs
+	}
+	a := &AudioState{Max: 100}
+	if n, ok := numberOf(src["volume"]); ok {
+		a.Volume = n
+	}
+	if n, ok := numberOf(src["maxVolume"]); ok && n > 0 {
+		a.Max = n
+	}
+	for _, k := range []string{"muteStatus", "muted", "mute"} {
+		if b, ok := src[k].(bool); ok {
+			a.Muted = b
+			break
+		}
+	}
+	a.Output, _ = src["soundOutput"].(string)
+	if a.Output == "" {
+		if sc, ok := res["scenario"].(string); ok && strings.Contains(sc, "_ext_") {
+			a.Output = "external"
+		}
+	}
+	a.LevelKnown = !strings.HasPrefix(a.Output, "external")
+	return a
+}
+
+func volumeStep(up bool) error {
+	m := map[bool]string{true: "volumeUp", false: "volumeDown"}[up]
+	_, err := lunaAny([]string{
+		"luna://com.webos.service.audio/master/" + m,
+		"luna://com.webos.audio/" + m,
+	}, map[string]any{}, lunaOpts{})
+	return err
+}
+
+func setMute(mute bool) error {
+	if _, err := luna("luna://com.webos.service.audio/master/muteVolume",
+		map[string]any{"muteVolume": mute}, lunaOpts{strict: true}); err == nil {
+		return nil
+	}
+	_, err := luna("luna://com.webos.audio/setMuted", map[string]any{"muted": mute}, lunaOpts{strict: true})
+	return err
+}
+
+func setVolume(level int) error {
+	_, err := luna("luna://com.webos.service.audio/master/setVolume",
+		map[string]any{"volume": level}, lunaOpts{strict: true})
+	return err
+}
+
+type InputInfo struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	AppID     string `json:"app_id"`
+	Connected bool   `json:"connected"`
+}
+
+func listInputs() ([]InputInfo, error) {
+	res, err := luna("luna://com.webos.service.eim/getAllInputStatus", map[string]any{}, lunaOpts{strict: true})
+	if err != nil {
+		return nil, err
+	}
+	var out []InputInfo
+	devs, _ := res["devices"].([]any)
+	for _, d := range devs {
+		dm, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		in := InputInfo{}
+		in.ID, _ = dm["id"].(string)
+		in.Label, _ = dm["label"].(string)
+		in.AppID, _ = dm["appId"].(string)
+		in.Connected, _ = dm["connected"].(bool)
+		if in.AppID == "" {
+			continue
+		}
+		if in.Label == "" {
+			in.Label = in.ID
+		}
+		out = append(out, in)
+	}
+	return out, nil
+}
+
+// powerOff puts the TV in standby (Active Standby with Always Ready on).
+// Never tvpower's shutDown: that is a full power-off that Wake-on-LAN can't undo.
+func powerOff() error {
+	_, err := luna("luna://com.webos.service.tvpower/power/powerOff",
+		map[string]any{"reason": "remoteKey"}, lunaOpts{strict: true})
 	return err
 }
 

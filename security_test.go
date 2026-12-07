@@ -128,3 +128,17 @@ func TestReadTemperatureLGFallback(t *testing.T) {
 		t.Fatalf("thermal zones should win: %v", v)
 	}
 }
+
+func TestHomeApps(t *testing.T) {
+	defer func(old string) { homeChooserFile = old }(homeChooserFile)
+	homeChooserFile = filepath.Join(t.TempDir(), "home")
+	if h := homeApps(); len(h) != 1 || !h["com.webos.app.home"] {
+		t.Fatalf("without a home chooser: %v", h)
+	}
+	if err := os.WriteFile(homeChooserFile, []byte("com.ecklf.luma\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if h := homeApps(); !h["com.ecklf.luma"] || !h["com.webos.app.home"] {
+		t.Fatalf("with a home chooser: %v", h)
+	}
+}
