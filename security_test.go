@@ -142,3 +142,18 @@ func TestHomeApps(t *testing.T) {
 		t.Fatalf("with a home chooser: %v", h)
 	}
 }
+
+func TestSeenSince(t *testing.T) {
+	start := time.Now()
+	if seenSince("com.example.app", start) {
+		t.Fatal("never seen")
+	}
+	live.setApp(map[string]any{"appId": "com.example.app"})
+	live.setApp(map[string]any{"appId": "com.webos.app.home"}) // displaced straight away
+	if !seenSince("com.example.app", start) {
+		t.Fatal("an app that came and went since the launch counts as opened")
+	}
+	if seenSince("com.example.app", time.Now().Add(time.Second)) {
+		t.Fatal("not seen after a later launch")
+	}
+}

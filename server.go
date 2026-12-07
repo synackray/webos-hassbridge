@@ -332,19 +332,20 @@ func (s *server) routes() http.Handler {
 				return
 			}
 		}
-		if err := launchApp(b.AppID, b.Params); err != nil {
-			errResp(w, http.StatusBadGateway, err.Error())
-			return
-		}
 		switch b.Reclaim {
 		case "", "home", "any", "off":
 		default:
 			errResp(w, 400, "reclaim must be home, any or off")
 			return
 		}
+		launchedAt := time.Now()
+		if err := launchApp(b.AppID, b.Params); err != nil {
+			errResp(w, http.StatusBadGateway, err.Error())
+			return
+		}
 		resp := map[string]any{"ok": true, "woke": woke, "state": currentPowerState()}
 		if woke || b.Guard {
-			o := guardFocus(b.AppID, b.Params, b.Reclaim, 6*time.Second, 2)
+			o := guardFocus(b.AppID, b.Params, b.Reclaim, launchedAt, 6*time.Second, 2)
 			resp["opened"], resp["relaunched"], resp["displaced_by"] = o.Opened, o.Relaunched, o.DisplacedBy
 		}
 		writeJSONResp(w, 200, resp)

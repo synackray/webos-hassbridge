@@ -179,12 +179,13 @@ type liveState struct {
 	mu        sync.Mutex
 	power     *PowerState
 	app       *AppState
+	appSeenAt map[string]time.Time // when each app last came to the front
 	titles    map[string]string
 	titlesAt  time.Time
 	listeners map[chan []byte]struct{}
 }
 
-var live = &liveState{titles: map[string]string{}, listeners: map[chan []byte]struct{}{}}
+var live = &liveState{titles: map[string]string{}, listeners: map[chan []byte]struct{}{}, appSeenAt: map[string]time.Time{}}
 
 func strPtr(m map[string]any, keys ...string) *string {
 	for _, k := range keys {
@@ -308,6 +309,9 @@ func (l *liveState) setApp(m map[string]any) {
 	changed := l.app == nil || *l.app != *a
 	if changed {
 		l.app = a
+		if id != "" {
+			l.appSeenAt[id] = time.Now()
+		}
 	}
 	l.mu.Unlock()
 	if changed {
@@ -751,6 +755,14 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
+// seenSince reports whether app id came to the front at or after t.
+func seenSince(id string, t time.Time) bool {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	at, ok := live.appSeenAt[id]
+	return ok && !at.Before(t)
+}
+
 func currentApp() string {
 	_, a := live.snapshot()
 	if a == nil {
@@ -787,7 +799,11 @@ type LaunchOutcome struct {
 //	reclaim "home": only from a home-screen app (default)
 //	reclaim "any":  from any app
 //	reclaim "off":  never; just report
-func guardFocus(id string, params map[string]any, reclaim string, window time.Duration, maxRelaunch int) LaunchOutcome {
+//
+// launchedAt is when the app was launched: a fast home screen can take focus
+// back before the launch call even returns, so "opened" counts any moment the
+// app was in front since then, not only what the watch loop saw.
+func guardFocus(id string, params map[string]any, reclaim string, launchedAt time.Time, window time.Duration, maxRelaunch int) LaunchOutcome {
 	home := homeApps()
 	shouldReclaim := func(cur string) bool {
 		switch reclaim {
@@ -800,7 +816,8 @@ func guardFocus(id string, params map[string]any, reclaim string, window time.Du
 		}
 	}
 	var out LaunchOutcome
-	seenNow := false
+	seenNow := seenSince(id, launchedAt) // it may already have come and gone
+	out.Opened = seenNow
 	deadline := time.Now().Add(window)
 	for time.Now().Before(deadline) {
 		cur := currentApp()
