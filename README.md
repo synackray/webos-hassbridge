@@ -1,74 +1,118 @@
-# webos-hassbridge
+# webOS Bridge for rooted LG TVs (TV service)
 
-The TV half of **webOS Bridge**: a headless service for **rooted** LG webOS TVs that lets Home Assistant monitor and manage the TV. It's a single static Go binary with no UI and no dependencies on the TV.
+> [!IMPORTANT]
+> **This is an unofficial project for rooted TVs, and it has only been tested on one model:** an LG OLED77G36LA (2023 G3, webOS 23, firmware 03.31.45). It may work on other rooted LG TVs from 2022 onwards, but I can't confirm that. It is maintained by one person on a best-effort basis and is not affiliated with LG, Home Assistant or the webOS Homebrew project. Please report problems [here](https://github.com/synackray/webos-hassbridge/issues).
 
-The Home Assistant half is [ha-webos-bridge](https://github.com/synackray/ha-webos-bridge).
+A small service that runs on a rooted LG webOS TV and lets Home Assistant monitor and control it. It is a single static binary with no UI and nothing to install on the TV besides itself.
+
+This is the TV half. The Home Assistant half is [ha-webos-bridge](https://github.com/synackray/ha-webos-bridge), which you install through HACS.
 
 ```
- ┌──────────── LG TV (rooted) ─────────────┐                    ┌─────── Home Assistant ────────┐
- │  hassbridge  (this repo)                │   HTTPS, TLS 1.3   │  ha-webos-bridge               │
- │  • luna-send subscriptions (power, app) │ ◀────────────────▶ │  • sensors / buttons / switch │
- │  • /proc + /sys metrics                 │  mutual auth with  │  • camera, notify (toasts)    │
- │  • started at boot by Homebrew Channel  │  pinned certs      │  • luna_call / run_command    │
- └─────────────────────────────────────────┘                    └───────────────────────────────┘
-          paired once with a code shown on the TV — the code never crosses the network
+ ┌──────────── LG TV (rooted) ─────────────┐                     ┌─────── Home Assistant ────────┐
+ │  hassbridge (this repo)                 │   HTTPS, TLS 1.3    │  ha-webos-bridge               │
+ │  - power, apps, inputs, volume          │ ◀─────────────────▶ │  - media player, app picker    │
+ │  - system stats from /proc and /sys     │  mutual auth with   │  - sensors, buttons, switch    │
+ │  - started at boot by Homebrew Channel  │  pinned certificates│  - toasts, luna and shell calls│
+ └─────────────────────────────────────────┘                     └────────────────────────────────┘
+        Paired once with a code shown on the TV. The code never crosses the network.
 ```
 
-Built for an LG OLED77G36LA (G3, webOS 23). It should work on other rooted webOS TVs from 2022 on; older models lack *Always Ready*.
+## What it does
+
+- **Power:** reports the real power state (on, screen off, standby), wakes the TV from standby and puts it back into standby.
+- **Apps and inputs:** lists installed apps and HDMI inputs, and opens any of them, turning the TV on first if needed.
+- **Volume:** step up and down, mute, and set the level when the TV owns it.
+- **Stays reachable when off:** with LG's *Always Ready* enabled, the TV parks in Active Standby instead of suspending, so Home Assistant can still reach it.
+- **System stats:** SoC temperature, memory, CPU load, free storage, last boot.
+- **Extras:** on-screen toasts, screenshots, reboot, and (if you allow it) raw luna calls and shell commands.
+
+Power and foreground app changes are pushed to Home Assistant as they happen. Everything else is polled.
+
+## Why this isn't in the Homebrew Channel
+
+The Homebrew Channel installs and updates apps packaged as IPKs, from repositories such as the official [webOS Homebrew repository](https://www.webosbrew.org/develop/guides/publishing/). This service is a root daemon installed over SSH, not an IPK, so the Homebrew Channel can't manage it yet.
+
+| Requirement                                   | webos-hassbridge          |
+|-----------------------------------------------|---------------------------|
+| Open source, for the repository's `main` pool | ✅ Met (MIT)              |
+| Hosted releases                               | ✅ Met                    |
+| Root allowed (`rootRequired` in the manifest) | ✅ Allowed by the repository |
+| **Packaged as an IPK**                        | ❌ Not yet                |
+
+Repackaging it as an IPK with a root service is planned. Until then:
+
+### What this means for you
+
+- **Install and update with the installer, over SSH.** The Homebrew Channel won't show this service or offer updates for it.
+- **It runs as root.** The luna services it uses require it. Read [`scripts/install.sh`](scripts/install.sh) before you run it, it's short.
+- **It starts from the Homebrew Channel's boot hook** (`/var/lib/webosbrew/init.d`), so the Homebrew Channel must stay installed and root must keep working.
+
+## Requirements
+
+- A rooted LG webOS TV with the Homebrew Channel, *Root status: ok* and SSH enabled.
+- Home Assistant with [ha-webos-bridge](https://github.com/synackray/ha-webos-bridge) installed.
+- For Wake-on-LAN from full standby: *Settings → General → Devices → External Devices → TV On With Mobile → Turn on via Wi-Fi* (this also covers wired LAN).
 
 ## Install
 
-Requirements: a rooted TV with Homebrew Channel, *Root status: ok* and SSH enabled.
+Download `hassbridge-<version>.tar.gz` and `SHA256SUMS` from [Releases](https://github.com/synackray/webos-hassbridge/releases), then run this from the same folder on your computer:
 
-Download `hassbridge-<version>.tar.gz` from [Releases](../../releases), then from your computer:
-
-```sh
-ssh root@<TV-IP> 'rm -rf /tmp/hb && mkdir -p /tmp/hb && tar xz -C /tmp/hb && sh /tmp/hb/hassbridge-*/install.sh' \
+```bash
+shasum -a 256 -c SHA256SUMS
+ssh root@<tv-ip> 'rm -rf /tmp/hb && mkdir -p /tmp/hb && tar xz -C /tmp/hb && sh /tmp/hb/hassbridge-*/install.sh' \
   < hassbridge-<version>.tar.gz
 ```
 
-The installer:
+With the GitHub CLI, the download is one line: `gh release download -R synackray/webos-hassbridge`.
 
-- picks the right binary for the TV's CPU and installs it to `/home/root/hassbridge/`
-- registers a Homebrew Channel boot hook at `/var/lib/webosbrew/init.d/hassbridge`
-- generates the TV's TLS identity on first run
-- starts the service under a small supervisor that restarts it if it exits
-- prints the TV's certificate fingerprint
-
-Re-running it upgrades in place and keeps the identity, config and paired clients.
+The installer picks the right binary for the TV's CPU, installs it, registers the boot hook, starts the service and prints the TV's address, port and certificate fingerprint. Keep the fingerprint to hand for pairing.
 
 Then add **webOS Bridge** in Home Assistant. A pairing code appears on the TV.
 
-To remove it: `ssh root@<TV-IP> sh /home/root/hassbridge/uninstall.sh`
+## Update
 
-## Commands (on the TV)
+Run the same install command with the newer release. The installer replaces the binary and restarts the service. Your config, the TV's identity and paired clients are kept, so Home Assistant doesn't need to pair again.
 
-```sh
+## Uninstall
+
+```bash
+ssh root@<tv-ip> sh /home/root/hassbridge/uninstall.sh
+```
+
+This stops the service and removes the binary, its config, its identity and the boot hook. Remove the integration from Home Assistant as well.
+
+## Commands
+
+Run these on the TV over SSH:
+
+```bash
 /home/root/hassbridge/hassbridge pair-code      # the live pairing code, if the screen is off
 /home/root/hassbridge/hassbridge clients        # paired clients
-/home/root/hassbridge/hassbridge unpair --all   # revoke (or by name / fingerprint prefix); takes effect at once
+/home/root/hassbridge/hassbridge unpair --all   # revoke (or by name or fingerprint prefix); immediate
 /home/root/hassbridge/hassbridge fingerprint    # this TV's certificate fingerprint
 /home/root/hassbridge/hassbridge version
 ```
 
-Log: `/tmp/hassbridge.log` (in RAM, auto-trimmed). Restart: `kill $(cat /tmp/hassbridge.pid); /var/lib/webosbrew/init.d/hassbridge`. Disable autostart without uninstalling: `touch /home/root/hassbridge/disabled`.
+Restart the service: `kill $(cat /tmp/hassbridge.pid); /var/lib/webosbrew/init.d/hassbridge`
+
+Disable autostart without uninstalling: `touch /home/root/hassbridge/disabled`
 
 ## Configuration
 
-`/home/root/hassbridge/config.json` is created on first start. Restart after editing.
+`/home/root/hassbridge/config.json` is created on first start. Restart the service after editing it.
 
-| Key | Default | |
-|---|---|---|
-| `port` | `9877` | |
-| `bind` | `0.0.0.0` | Set to the TV's LAN IP to avoid other interfaces. |
-| `allowShell` | `false` | Enables `POST /exec` (`run_command` in HA). |
-| `lunaAllow` | `["*"]` | Luna URIs `POST /luna` may call: exact URIs or prefixes ending in `*`. `[]` disables raw luna calls. |
-| `allowFrom` | `[]` (any) | Source IPs/CIDRs allowed to connect, e.g. `["192.168.1.10"]`. |
-| `toastAppId` | `webosbrew` | Source app ID for toasts. |
-| `screenshotMethod` | `DISPLAY` | `DISPLAY` or `SCREEN`. |
-| `storagePath` | `/media/developer` | Filesystem reported as free storage. |
+| Key                | Default            | Purpose                                                                 |
+|--------------------|--------------------|-------------------------------------------------------------------------|
+| `port`             | `9877`             | HTTPS port                                                              |
+| `bind`             | `0.0.0.0`          | Set to the TV's LAN IP to avoid other interfaces                        |
+| `allowShell`       | `false`            | Allows shell commands (`run_command` in Home Assistant)                 |
+| `lunaAllow`        | `["*"]`            | Luna URIs that raw calls may use: exact URIs or prefixes ending in `*`. `[]` turns raw calls off |
+| `allowFrom`        | `[]` (any)         | Source IPs or CIDRs allowed to connect, for example `["192.168.1.10"]`  |
+| `toastAppId`       | `webosbrew`        | Source app ID for toasts                                                |
+| `screenshotMethod` | `DISPLAY`          | `DISPLAY` or `SCREEN`                                                   |
+| `storagePath`      | `/media/developer` | Filesystem reported as free storage                                     |
 
-The built-in features (state, toasts, screenshot, reboot, Always Ready) don't go through `lunaAllow`, so you can lock raw luna calls down without losing anything, for example:
+The built-in features (power, apps, inputs, volume, toasts, screenshots, reboot, Always Ready) don't go through `lunaAllow`, so you can lock raw calls down without losing anything:
 
 ```json
 "lunaAllow": ["luna://com.webos.service.tvpower/*"]
@@ -76,76 +120,112 @@ The built-in features (state, toasts, screenshot, reboot, Always Ready) don't go
 
 ## Security
 
-### Pairing protocol
+### How pairing works
 
-1. The TV generates a self-signed ECDSA P-256 certificate on first run; the key never leaves `/home/root/hassbridge/server.key` (0600). Home Assistant generates its own client certificate in the same way.
-2. HA connects over TLS 1.3 and calls `POST /pair/start`. The TV generates an **80-bit code** (16 Crockford base32 characters), shows it only as an on-screen toast (with the requester's IP) and in a root-only file for `hassbridge pair-code`, and returns a pairing ID and a nonce.
-3. HA sends `client_mac = HMAC-SHA256(K, "client\n" ‖ transcript)`, where `K = HMAC-SHA256(code, "hassbridge pairing v1")` and the transcript covers the pairing ID, both certificate fingerprints, both nonces and the client name. **The code itself is never sent.**
-4. The TV builds the transcript from what it actually observes: its own certificate, and the client certificate presented in *this* TLS handshake. If the MAC matches, it pins the client fingerprint and returns `server_mac`, which HA verifies before pinning the TV certificate.
+1. On first run the TV generates its own certificate (ECDSA P-256). The private key never leaves the TV. Home Assistant generates its own client certificate in the same way.
+2. Home Assistant connects over TLS 1.3 and asks to pair. The TV makes a random 80-bit code and shows it only on screen, with the requester's IP, and in a root-only file for `hassbridge pair-code`.
+3. You type the code into Home Assistant. Home Assistant does **not** send it. It sends an HMAC keyed by the code, covering both certificate fingerprints, both random challenges, the pairing ID and its name.
+4. The TV works out the same HMAC from what it actually sees on the connection: its own certificate and the client certificate presented in this TLS handshake. If they match, it pins the client and answers with its own proof, which Home Assistant checks before pinning the TV.
 
-After that, every request is **mutual TLS 1.3**. HA trusts only the pinned TV certificate, and the TV serves only pinned client certificates. Only `/health` and `/pair/*` answer anything else.
+After that, everything is mutual TLS 1.3 with both certificates pinned. The TV answers nothing but `/health` and pairing to unpaired clients.
 
 ### Threat model
 
-| Threat | Result |
-|---|---|
-| Unpaired client on the LAN | `401` on everything but `/health` and pairing. Plain HTTP and TLS ≤ 1.2 are refused. |
-| Passive sniffing | TLS 1.3 with forward secrecy; the code never appears on the wire. |
-| Man in the middle during pairing | Each side sees a different certificate, so the transcripts differ and both MACs fail. |
-| Brute-forcing the code | 2⁸⁰ offline; online, a code allows 3 attempts and expires after 3 minutes, and at most 10 codes can be issued per 10 minutes. |
-| Fake TV | Can't produce `server_mac` without the code; HA refuses. |
-| TV reinstalled | New certificate, so HA refuses it and asks you to re-pair. |
-| Compromised or leaked HA | Has a paired key: revoke with `hassbridge unpair`. Limit the blast radius with `allowShell: false`, a narrow `lunaAllow` and `allowFrom`. |
+| Threat                               | Result                                                                      |
+|--------------------------------------|-----------------------------------------------------------------------------|
+| Unpaired client on the LAN           | Refused (`401`). Plain HTTP and TLS 1.2 or older are refused too             |
+| Passive sniffing                     | TLS 1.3 with forward secrecy. The code never appears on the wire            |
+| Man in the middle during pairing     | Each side sees a different certificate, so both proofs fail                 |
+| Guessing the code                    | 2⁸⁰ offline. Online: 3 tries per code, 3-minute expiry, 10 codes per 10 minutes |
+| Fake TV                              | Can't produce the TV's proof without the code, so Home Assistant refuses it |
+| TV reinstalled                       | New certificate: Home Assistant stops and asks you to pair again            |
+| Compromised or leaked Home Assistant | It holds a paired key. Revoke it with `hassbridge unpair`, and limit what it can do with `allowShell`, `lunaAllow` and `allowFrom` |
 
-The service runs as root, because the luna services it uses require it.
+The pairing protocol and certificate pinning are covered by end-to-end tests, including a decrypting proxy in the middle that checks the code never crosses the wire.
 
 ## Staying reachable while the TV is off
 
-With LG's *Always Ready* (`general.alwaysOn`) enabled, the power button parks the TV in **Active Standby** (screen off, system running) instead of suspending it. The bridge then stays reachable. The HA integration has a switch for this, or you can call `POST /keep-awake`.
+By default, pressing power suspends the TV to RAM. The service freezes with everything else, and only Wake-on-LAN reaches the TV.
 
-- The bridge never refuses the TV's suspend votes, because doing so makes the TV cut power entirely.
-- Panel maintenance still runs in Active Standby.
-- Standby draw is roughly 12 W or more, against under 1 W when suspended.
+With LG's *Always Ready* (`general.alwaysOn`) on, the power button parks the TV in **Active Standby** instead. The screen is off, but the system and network keep running, so the service stays reachable. Home Assistant has a switch for this, or you can call `POST /keep-awake`.
 
-The [ha-webos-bridge README](https://github.com/synackray/ha-webos-bridge#staying-reachable-while-the-tv-is-off) covers this in more detail.
+- The service never refuses the TV's suspend requests. Refusing them makes the TV cut power entirely and cold-boot.
+- OLED panel maintenance still runs in Active Standby.
+- Standby draw is around 12 W, against under 1 W when suspended.
+- In *Settings → General → Always Ready*, choose the option without the background screen, so no static image sits on the OLED panel.
+- webOS reboots itself after about 24 hours of uptime, at the next switch-off. The service comes back on its own after a couple of minutes.
+
+## Waking into an app
+
+`POST /launch` turns the TV on first if needed, waits until it reports it's on, then opens the app.
+
+Some home screens reopen themselves a moment after the TV wakes, which can push the app you asked for into the background. LG's own home screen does this, and so do custom home screens such as Luma set with the Homebrew Channel's home chooser. After a wake, the service watches the foreground app for 6 seconds and opens your app again if it was displaced:
+
+| `reclaim` | Reopens the app when focus goes to                                                                  |
+|-----------|-----------------------------------------------------------------------------------------------------|
+| `home`    | The home screen only (default): `com.webos.app.home`, or the app named in `/var/lib/webosbrew/homechooser/home` |
+| `any`     | Any other app                                                                                       |
+| `off`     | Never; the outcome is still reported                                                                |
+
+The answer says whether the app opened, how many times it was reopened, and what has focus if it isn't the app.
+
+## Paths
+
+| Path                                   | Purpose                                    |
+|----------------------------------------|--------------------------------------------|
+| `/home/root/hassbridge/hassbridge`     | Binary (replaced on update)                |
+| `/home/root/hassbridge/config.json`    | Configuration (mode 0600)                  |
+| `/home/root/hassbridge/server.key`     | The TV's private key (mode 0600)           |
+| `/home/root/hassbridge/server.crt`     | The TV's certificate                       |
+| `/home/root/hassbridge/clients.json`   | Paired clients                             |
+| `/var/lib/webosbrew/init.d/hassbridge` | Boot hook run by the Homebrew Channel      |
+| `/tmp/hassbridge.log`                  | Log (in RAM, trimmed automatically)        |
+| `/tmp/hassbridge/pairing-code`         | The live pairing code, during pairing only |
 
 ## HTTP API
 
-| | |
-|---|---|
-| `GET /health` | `{"ok":true,"version":…}` (no auth) |
-| `POST /pair/start` `{"client_name"}` | → `pairing_id`, `tv_nonce`, `expires_in`, `displayed` (no auth) |
-| `POST /pair/finish` `{"pairing_id","client_name","client_nonce","client_mac"}` | → `server_mac` (no auth; the MAC is checked against this connection's client cert) |
-| `GET /info` | Model, firmware, MACs, device ID, versions |
-| `GET /state` | Power, foreground app, keep_awake, temperature, memory, load, boot time, storage |
-| `GET /events` | Server-sent events: `event: update` with `{power, app}`; `: ping` every 15 s |
-| `GET /screenshot?width=&height=&method=` | JPEG |
-| `POST /toast` `{"message"}` | |
-| `POST /keep-awake` `{"enabled"}` | Always Ready on/off |
-| `GET /apps` | Visible apps: `[{"id","title"}]`, sorted by title |
-| `POST /power-on` | Wake the screen from Active Standby (`power/powerOn`) or Screen Off (`turnOnScreen`); waits for `Active` |
-| `POST /launch` `{"app_id","wake"?,"guard"?,"reclaim"?,"params"?}` | Open an app; with `wake` (default true) powers on first and waits for `Active`. After a wake (or with `guard`) it watches the foreground for 6 s and relaunches when focus is taken: `reclaim` is `home` (default: only from the home screen, i.e. `com.webos.app.home` or the app set by Homebrew Channel's home chooser), `any` or `off`. Answers with `opened`, `relaunched` and `displaced_by` |
-| `GET /inputs` | HDMI inputs: `[{"id","label","app_id","connected"}]` |
-| `POST /power-off` | Standby (`power/powerOff`). Never the full `shutDown` |
-| `POST /volume` `{"action":"up"\|"down"\|"mute"\|"set","mute"?,"level"?}` | Volume step, mute, or level; answers with the new `audio` state |
-| `POST /reboot` | |
-| `POST /luna` `{"uri","payload","app_id"?,"timeout"?}` | Subject to `lunaAllow` |
-| `POST /exec` `{"command","timeout"?}` | Only with `allowShell` |
+HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired client certificate.
+
+| Endpoint                                                          | Purpose                                                        |
+|-------------------------------------------------------------------|----------------------------------------------------------------|
+| `GET /health`                                                     | `{"ok":true,"version":…}`, no auth                             |
+| `POST /pair/start` `{"client_name"}`                              | Shows a code on the TV, no auth                                |
+| `POST /pair/finish` `{"pairing_id","client_name","client_nonce","client_mac"}` | Completes pairing, no auth                        |
+| `GET /info`                                                       | Model, firmware, MACs, device ID, home apps, versions          |
+| `GET /state`                                                      | Power, foreground app, audio, Always Ready, stats              |
+| `GET /events`                                                     | Server-sent events with power and app changes                  |
+| `GET /apps`                                                       | Visible apps, sorted by title                                  |
+| `GET /inputs`                                                     | HDMI inputs                                                    |
+| `POST /launch` `{"app_id","wake"?,"guard"?,"reclaim"?,"params"?}` | Opens an app, waking the TV first (see above)                  |
+| `POST /power-on`                                                  | Wakes the screen from Active Standby or Screen Off             |
+| `POST /power-off`                                                 | Standby. Never the full `shutDown`, which Wake-on-LAN can't undo |
+| `POST /volume` `{"action":"up\|down\|mute\|set","mute"?,"level"?}` | Volume; answers with the new audio state                      |
+| `POST /keep-awake` `{"enabled"}`                                  | Always Ready on or off                                         |
+| `POST /toast` `{"message"}`                                       | On-screen toast                                                |
+| `GET /screenshot?width=&height=&method=`                          | JPEG                                                           |
+| `POST /reboot`                                                    | Reboots the TV                                                 |
+| `POST /luna` `{"uri","payload","app_id"?,"timeout"?}`             | Raw luna call, limited by `lunaAllow`                          |
+| `POST /exec` `{"command","timeout"?}`                             | Shell command, only with `allowShell`                          |
 
 ## Building
 
-Requires Go 1.21 or later; standard library only.
+Requires Go 1.21 or later, standard library only.
 
-```sh
-make test       # vet + unit tests (including a pairing test vector shared with the HA integration)
+```bash
+make test       # vet and unit tests
 make build      # dist/bin/hassbridge-linux-{arm,arm64,amd64}
 make package    # dist/hassbridge-<version>.tar.gz, the release tarball
 ```
 
 Pushing a `v*` tag builds and publishes a release with the tarball and `SHA256SUMS`.
 
-The end-to-end tests, which run a real Home Assistant against this binary, live in [ha-webos-bridge](https://github.com/synackray/ha-webos-bridge).
+The end-to-end tests run a real Home Assistant against this binary, with a simulated TV. They live in [ha-webos-bridge](https://github.com/synackray/ha-webos-bridge).
+
+## Links
+
+- Home Assistant integration: <https://github.com/synackray/ha-webos-bridge>
+- webOS Homebrew project: <https://www.webosbrew.org>
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
