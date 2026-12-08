@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +156,40 @@ func TestSeenSince(t *testing.T) {
 	}
 	if seenSince("com.example.app", time.Now().Add(time.Second)) {
 		t.Fatal("not seen after a later launch")
+	}
+}
+
+func TestFindBinary(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "luna-send")
+	notExe := filepath.Join(dir, "plain")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notExe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := findBinary("luna-send", []string{"/nonexistent/luna-send", notExe, dir, exe}); got != exe {
+		t.Fatalf("want the first executable file, got %q", got)
+	}
+	if got := findBinary("luna-send", []string{"/nonexistent/luna-send"}); got != "luna-send" {
+		t.Fatalf("want the bare name as a fallback, got %q", got)
+	}
+}
+
+func TestEnsureSystemPath(t *testing.T) {
+	defer os.Setenv("PATH", os.Getenv("PATH"))
+	for _, start := range []string{"", "/nonexistent", "/usr/bin:/opt/x"} {
+		os.Setenv("PATH", start)
+		ensureSystemPath()
+		got := ":" + os.Getenv("PATH") + ":"
+		for _, d := range strings.Split(systemPath, ":") {
+			if !strings.Contains(got, ":"+d+":") {
+				t.Fatalf("PATH %q -> %q lacks %s", start, got, d)
+			}
+		}
+		if start != "" && !strings.HasSuffix(os.Getenv("PATH"), start) {
+			t.Fatalf("PATH %q -> %q lost the original entries", start, os.Getenv("PATH"))
+		}
 	}
 }

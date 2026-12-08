@@ -1,5 +1,7 @@
 #!/bin/sh
 # Supervisor loop: keeps hassbridge running and restarts it if it exits.
+# The Homebrew Channel boot hook can run with a minimal PATH that lacks /usr/bin.
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 DIR=/home/root/hassbridge
 LOG=/tmp/hassbridge.log
 

@@ -1036,7 +1036,7 @@ func reboot() {
 	if _, err := luna("luna://com.webos.service.sleep/shutdown/machineReboot",
 		map[string]any{"reason": "remoteKey"}, lunaOpts{appID: "webosbrew", strict: true}); err != nil {
 		logf("machineReboot failed (%v), falling back to reboot", err)
-		_ = exec.Command("reboot").Run()
+		_ = exec.Command(findBinary("reboot", []string{"/sbin/reboot", "/usr/sbin/reboot", "/bin/reboot"})).Run()
 	}
 }
 

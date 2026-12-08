@@ -477,6 +477,7 @@ func serve(cfg Config) error {
 		ErrorLog:          nil,
 	}
 	startWatchers()
+	logf("using %s", lunaSend)
 	logf("hassbridge %s listening on https://%s (TLS identity %s, %d paired client(s), shell %s)",
 		version, addr, formatFP(fp)[:23]+"…", len(loadClients()), map[bool]string{true: "ENABLED", false: "disabled"}[cfg.AllowShell])
 

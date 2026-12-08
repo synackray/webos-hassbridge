@@ -1,6 +1,8 @@
 #!/bin/sh
 # Started at boot by Homebrew Channel (run-parts /var/lib/webosbrew/init.d).
 # Installed as /var/lib/webosbrew/init.d/hassbridge
+# The Homebrew Channel boot hook can run with a minimal PATH that lacks /usr/bin.
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 DIR=/home/root/hassbridge
 [ -x "$DIR/hassbridge" ] || exit 0
 [ -f "$DIR/disabled" ] && exit 0

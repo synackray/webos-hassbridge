@@ -55,10 +55,60 @@ func defaultConfig() Config {
 var (
 	stateDir   = envOr("HASSBRIDGE_DIR", "/home/root/hassbridge")
 	runDir     = envOr("HASSBRIDGE_RUN", "/tmp/hassbridge")
-	lunaSend   = envOr("LUNA_SEND", "luna-send")
+	lunaSend   = envOr("LUNA_SEND", findBinary("luna-send", lunaCandidates()))
 	sysfsRoot  = os.Getenv("HASSBRIDGE_SYSFS")
 	configPath = filepath.Join(stateDir, "config.json")
 )
+
+// systemPath is what the service needs on PATH. Homebrew Channel's boot hook
+// can start it with a minimal PATH that lacks /usr/bin: then luna-send,
+// reboot and anything run through /exec weren't found after a TV reboot.
+const systemPath = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+// ensureSystemPath puts the standard system directories in front of PATH.
+// Child processes (luna-send, reboot, /exec commands) inherit it.
+func ensureSystemPath() {
+	cur := os.Getenv("PATH")
+	have := map[string]bool{}
+	for _, d := range strings.Split(cur, ":") {
+		have[d] = true
+	}
+	var add []string
+	for _, d := range strings.Split(systemPath, ":") {
+		if !have[d] {
+			add = append(add, d)
+		}
+	}
+	if len(add) == 0 {
+		return
+	}
+	if cur == "" {
+		_ = os.Setenv("PATH", strings.Join(add, ":"))
+		return
+	}
+	_ = os.Setenv("PATH", strings.Join(add, ":")+":"+cur)
+}
+
+// lunaCandidates lists where to look for luna-send, in order.
+// HASSBRIDGE_LUNA_CANDIDATES (colon-separated) overrides it, for testing.
+func lunaCandidates() []string {
+	if v := os.Getenv("HASSBRIDGE_LUNA_CANDIDATES"); v != "" {
+		return strings.Split(v, ":")
+	}
+	return []string{"/usr/bin/luna-send", "/usr/sbin/luna-send", "/bin/luna-send"}
+}
+
+// findBinary returns the first candidate that is an executable file, so a
+// tool is found by absolute path whatever PATH the service started with.
+// It falls back to the bare name, resolved through PATH at call time.
+func findBinary(name string, candidates []string) string {
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return name
+}
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -96,6 +146,7 @@ func writeJSON(path string, v any, mode os.FileMode) error {
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	ensureSystemPath()
 	cmd := "serve"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
