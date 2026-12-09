@@ -308,6 +308,41 @@ func (s *server) routes() http.Handler {
 		writeJSONResp(w, 200, map[string]any{"ok": true, "audio": readAudio()})
 	})))
 
+	mux.HandleFunc("/key", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Keys    []string `json:"keys"`
+			DelayMS int      `json:"delay_ms"`
+		}
+		if !readBody(w, r, &b) {
+			return
+		}
+		if len(b.Keys) == 0 || len(b.Keys) > 50 {
+			errResp(w, 400, "keys must list 1-50 buttons")
+			return
+		}
+		if b.DelayMS < 0 || b.DelayMS > 5000 {
+			errResp(w, 400, "delay_ms must be 0-5000")
+			return
+		}
+		for i, k := range b.Keys {
+			k = strings.ToUpper(strings.TrimSpace(k))
+			if !remoteButtons[k] {
+				errResp(w, 400, fmt.Sprintf("unknown button %q", b.Keys[i]))
+				return
+			}
+			b.Keys[i] = k
+		}
+		if err := sendKeys(s.cfg, b.Keys, time.Duration(b.DelayMS)*time.Millisecond); err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, errRemoteDenied) || errors.Is(err, errRemoteTimeout) {
+				status = http.StatusConflict
+			}
+			errResp(w, status, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"ok": true, "sent": len(b.Keys)})
+	})))
+
 	appIDRe := regexp.MustCompile(`^[A-Za-z0-9][\w.\-]{0,127}$`)
 	mux.HandleFunc("/launch", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

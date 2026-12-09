@@ -550,6 +550,7 @@ func getInfo(cfg Config) map[string]any {
 		"hostname":       host,
 		"allow_shell":    cfg.AllowShell,
 		"home_apps":      sortedKeys(homeApps()),
+		"remote_paired":  remotePaired(),
 	}
 	if sys["modelName"] != nil {
 		infoCache = info // only cache a complete answer

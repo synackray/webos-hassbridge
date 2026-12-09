@@ -22,6 +22,7 @@ This is the TV half. The Home Assistant half is [ha-webos-bridge](https://github
 - **Power:** reports the real power state (on, screen off, standby), wakes the TV from standby and puts it back into standby.
 - **Apps and inputs:** lists installed apps and HDMI inputs, and opens any of them, turning the TV on first if needed.
 - **Volume:** step up and down, mute, and set the level when the TV owns it.
+- **Remote buttons:** arrows, OK, back, home, menu, playback and the rest of LG's buttons.
 - **Stays reachable when off:** with LG's *Always Ready* enabled, the TV parks in Active Standby instead of suspending, so Home Assistant can still reach it.
 - **System stats:** SoC temperature, memory, CPU load, free storage, last boot.
 - **Extras:** on-screen toasts, screenshots, reboot, and (if you allow it) raw luna calls and shell commands.
@@ -169,6 +170,16 @@ Some home screens reopen themselves a moment after the TV wakes, which can push 
 
 The answer says whether the app opened, how many times it was reopened, and what has focus if it isn't the app.
 
+## Remote buttons
+
+webOS only accepts remote buttons from clients it has allowed through LG's second-screen service (the one LG's phone app and Home Assistant's built-in LG integration use). Calling the input service through luna as root isn't enough; it hands back a socket that only the second-screen service may use.
+
+So `POST /key` does what those clients do, on the TV itself. It connects to the second-screen service on `127.0.0.1` (`wss` on 3001, falling back to `ws` on 3000), registers, opens the input socket and sends the buttons there. The input socket's address names the TV's LAN IP; the service always connects to `127.0.0.1` instead, so buttons never leave the TV.
+
+The first time, the TV asks whether to allow remote control, and the service shows a toast saying so. Accept it with the remote. The TV's key is kept in `remote-key.json` and reused, so it doesn't ask again. If nobody accepts within 90 seconds, `/key` answers `409`.
+
+Only LG's button names are accepted (`UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `BACK`, `HOME`, `MENU`, `PLAY`, `PAUSE` and so on); anything else is refused with `400` before it reaches the TV. The registration message and button list follow [aiowebostv](https://github.com/home-assistant-libs/aiowebostv), the library behind Home Assistant's LG integration.
+
 ## Paths
 
 | Path                                   | Purpose                                    |
@@ -178,6 +189,7 @@ The answer says whether the app opened, how many times it was reopened, and what
 | `/home/root/hassbridge/server.key`     | The TV's private key (mode 0600)           |
 | `/home/root/hassbridge/server.crt`     | The TV's certificate                       |
 | `/home/root/hassbridge/clients.json`   | Paired clients                             |
+| `/home/root/hassbridge/remote-key.json` | The TV's key for remote buttons (mode 0600). Delete it to be asked again |
 | `/var/lib/webosbrew/init.d/hassbridge` | Boot hook run by the Homebrew Channel      |
 | `/tmp/hassbridge.log`                  | Log (in RAM, trimmed automatically)        |
 | `/tmp/hassbridge/pairing-code`         | The live pairing code, during pairing only |
@@ -191,7 +203,7 @@ HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired cl
 | `GET /health`                                                     | `{"ok":true,"version":…}`, no auth                             |
 | `POST /pair/start` `{"client_name"}`                              | Shows a code on the TV, no auth                                |
 | `POST /pair/finish` `{"pairing_id","client_name","client_nonce","client_mac"}` | Completes pairing, no auth                        |
-| `GET /info`                                                       | Model, firmware, MACs, device ID, home apps, versions          |
+| `GET /info`                                                       | Model, firmware, MACs, device ID, home apps, versions, whether remote buttons are allowed |
 | `GET /state`                                                      | Power, foreground app, audio, Always Ready, stats              |
 | `GET /events`                                                     | Server-sent events with power and app changes                  |
 | `GET /apps`                                                       | Visible apps, sorted by title                                  |
@@ -200,6 +212,7 @@ HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired cl
 | `POST /power-on`                                                  | Wakes the screen from Active Standby or Screen Off             |
 | `POST /power-off`                                                 | Standby. Never the full `shutDown`, which Wake-on-LAN can't undo |
 | `POST /volume` `{"action":"up\|down\|mute\|set","mute"?,"level"?}` | Volume; answers with the new audio state                      |
+| `POST /key` `{"keys":[…],"delay_ms"?}`                            | Presses up to 50 remote buttons in order (see above)           |
 | `POST /keep-awake` `{"enabled"}`                                  | Always Ready on or off                                         |
 | `POST /toast` `{"message"}`                                       | On-screen toast                                                |
 | `GET /screenshot?width=&height=&method=`                          | JPEG                                                           |
