@@ -308,6 +308,28 @@ func (s *server) routes() http.Handler {
 		writeJSONResp(w, 200, map[string]any{"ok": true, "audio": readAudio()})
 	})))
 
+	mux.HandleFunc("/media", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Action string `json:"action"`
+		}
+		if !readBody(w, r, &b) {
+			return
+		}
+		if !mediaActions[b.Action] {
+			errResp(w, 400, "action must be play, pause, stop, rewind or fastForward")
+			return
+		}
+		if err := mediaControl(s.cfg, b.Action); err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, errRemoteDenied) || errors.Is(err, errRemoteTimeout) {
+				status = http.StatusConflict
+			}
+			errResp(w, status, err.Error())
+			return
+		}
+		writeJSONResp(w, 200, map[string]any{"ok": true})
+	})))
+
 	mux.HandleFunc("/key", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Keys    []string `json:"keys"`
@@ -463,7 +485,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	ch := live.addListener()
 	defer live.removeListener(ch)
 	power, app := live.snapshot()
-	first, _ := json.Marshal(map[string]any{"power": power, "app": app})
+	first, _ := json.Marshal(map[string]any{"power": power, "app": app, "media": live.mediaSnapshot()})
 	fmt.Fprintf(w, "retry: 5000\n\nevent: update\ndata: %s\n\n", first)
 	fl.Flush()
 	tick := time.NewTicker(15 * time.Second)

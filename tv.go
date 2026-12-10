@@ -175,10 +175,18 @@ type AppState struct {
 	Title string `json:"title"`
 }
 
+// MediaState is what webOS's media service says about the app in front:
+// state is "playing", "paused" or whatever webOS reports; nil when no media.
+type MediaState struct {
+	AppID string `json:"app_id"`
+	State string `json:"state"`
+}
+
 type liveState struct {
 	mu        sync.Mutex
 	power     *PowerState
 	app       *AppState
+	media     *MediaState
 	appSeenAt map[string]time.Time // when each app last came to the front
 	titles    map[string]string
 	titlesAt  time.Time
@@ -207,6 +215,47 @@ func (l *liveState) snapshot() (*PowerState, *AppState) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.power, l.app
+}
+
+func (l *liveState) mediaSnapshot() *MediaState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.media
+}
+
+// setMedia takes com.webos.media/getForegroundAppInfo: the entry for the
+// app in front if there is one, else the first media entry.
+func (l *liveState) setMedia(m map[string]any) {
+	list, ok := m["foregroundAppInfo"].([]any)
+	if !ok {
+		return // not a state message (e.g. the subscription's first ack)
+	}
+	_, app := l.snapshot()
+	var pick *MediaState
+	for _, e := range list {
+		em, _ := e.(map[string]any)
+		id, _ := em["appId"].(string)
+		st, _ := em["playState"].(string)
+		if id == "" {
+			continue
+		}
+		ms := &MediaState{AppID: id, State: st}
+		if pick == nil || (app != nil && app.ID == id) {
+			pick = ms
+		}
+	}
+	l.mu.Lock()
+	changed := (l.media == nil) != (pick == nil) || (pick != nil && *l.media != *pick)
+	if changed {
+		l.media = pick
+	}
+	l.mu.Unlock()
+	if changed {
+		if pick != nil {
+			logf("media: %s %s", pick.AppID, pick.State)
+		}
+		l.broadcast(map[string]any{"media": pick})
+	}
 }
 
 func (l *liveState) broadcast(v any) {
@@ -327,6 +376,8 @@ func startWatchers() {
 		"luna://com.webos.applicationManager/getForegroundAppInfo",
 		"luna://com.webos.service.applicationmanager/getForegroundAppInfo",
 	}, map[string]any{}, live.setApp)
+	go subscribe("media", []string{"luna://com.webos.media/getForegroundAppInfo"},
+		map[string]any{}, live.setMedia)
 	go func() {
 		for range time.Tick(30 * time.Minute) {
 			live.refreshTitles(true)
@@ -647,6 +698,7 @@ func getState(cfg Config) map[string]any {
 	return map[string]any{
 		"power":         power,
 		"app":           app,
+		"media":         live.mediaSnapshot(),
 		"keep_awake":    keepAwake,
 		"temperature_c": readTemperature(),
 		"memory":        readMemory(),

@@ -23,11 +23,12 @@ This is the TV half. The Home Assistant half is [ha-webos-bridge](https://github
 - **Apps and inputs:** lists installed apps and HDMI inputs, and opens any of them, turning the TV on first if needed.
 - **Volume:** step up and down, mute, and set the level when the TV owns it.
 - **Remote buttons:** arrows, OK, back, home, menu, playback and the rest of LG's buttons.
+- **Playback:** whether the app in front is playing or paused, and play, pause, stop, rewind and fast-forward through webOS's media controls.
 - **Stays reachable when off:** with LG's *Always Ready* enabled, the TV parks in Active Standby instead of suspending, so Home Assistant can still reach it.
 - **System stats:** SoC temperature, memory, CPU load, free storage, last boot.
 - **Extras:** on-screen toasts, screenshots, reboot, and (if you allow it) raw luna calls and shell commands.
 
-Power and foreground app changes are pushed to Home Assistant as they happen. Everything else is polled.
+Power, foreground app and play state changes are pushed to Home Assistant as they happen. Everything else is polled.
 
 ## Why this isn't in the Homebrew Channel
 
@@ -204,8 +205,8 @@ HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired cl
 | `POST /pair/start` `{"client_name"}`                              | Shows a code on the TV, no auth                                |
 | `POST /pair/finish` `{"pairing_id","client_name","client_nonce","client_mac"}` | Completes pairing, no auth                        |
 | `GET /info`                                                       | Model, firmware, MACs, device ID, home apps, versions, whether remote buttons are allowed |
-| `GET /state`                                                      | Power, foreground app, audio, Always Ready, stats              |
-| `GET /events`                                                     | Server-sent events with power and app changes                  |
+| `GET /state`                                                      | Power, foreground app, play state, audio, Always Ready, stats  |
+| `GET /events`                                                     | Server-sent events with power, app and play state changes      |
 | `GET /apps`                                                       | Visible apps, sorted by title                                  |
 | `GET /inputs`                                                     | HDMI inputs                                                    |
 | `POST /launch` `{"app_id","wake"?,"guard"?,"reclaim"?,"params"?}` | Opens an app, waking the TV first (see above)                  |
@@ -213,6 +214,7 @@ HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired cl
 | `POST /power-off`                                                 | Standby. Never the full `shutDown`, which Wake-on-LAN can't undo |
 | `POST /volume` `{"action":"up\|down\|mute\|set","mute"?,"level"?}` | Volume; answers with the new audio state                      |
 | `POST /key` `{"keys":[…],"delay_ms"?}`                            | Presses up to 50 remote buttons in order (see above)           |
+| `POST /media` `{"action":"play\|pause\|stop\|rewind\|fastForward"}` | webOS media controls for the app in front, same permission as `/key` |
 | `POST /keep-awake` `{"enabled"}`                                  | Always Ready on or off                                         |
 | `POST /toast` `{"message"}`                                       | On-screen toast                                                |
 | `GET /screenshot?width=&height=&method=`                          | JPEG                                                           |

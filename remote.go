@@ -235,6 +235,11 @@ type remoteSession struct {
 	input *wsConn
 	seq   int
 	cfg   Config
+	// Once drain runs it is the only reader of main; replies to requests
+	// made after the handshake are handed over through pending.
+	draining bool
+	pmu      sync.Mutex
+	pending  map[string]chan map[string]any
 }
 
 var remote remoteSession
@@ -247,6 +252,7 @@ func (s *remoteSession) reset() {
 		s.input.Close()
 	}
 	s.main, s.input = nil, nil
+	s.draining = false
 }
 
 // errNoReply: the gateway went quiet (as opposed to nobody accepting the prompt).
@@ -289,12 +295,36 @@ func (s *remoteSession) request(uri string, payload map[string]any) (map[string]
 	s.seq++
 	id := fmt.Sprintf("hb_%d", s.seq)
 	b, _ := json.Marshal(map[string]any{"id": id, "type": "request", "uri": "ssap://" + uri, "payload": payload})
-	if err := s.main.writeText(string(b)); err != nil {
-		return nil, err
-	}
-	m, err := s.next(byID(id), time.Now().Add(10*time.Second))
-	if err != nil {
-		return nil, err
+	var m map[string]any
+	if s.draining {
+		ch := make(chan map[string]any, 1)
+		s.pmu.Lock()
+		if s.pending == nil {
+			s.pending = map[string]chan map[string]any{}
+		}
+		s.pending[id] = ch
+		s.pmu.Unlock()
+		defer func() {
+			s.pmu.Lock()
+			delete(s.pending, id)
+			s.pmu.Unlock()
+		}()
+		if err := s.main.writeText(string(b)); err != nil {
+			return nil, err
+		}
+		select {
+		case m = <-ch:
+		case <-time.After(10 * time.Second):
+			return nil, errNoReply
+		}
+	} else {
+		if err := s.main.writeText(string(b)); err != nil {
+			return nil, err
+		}
+		var err error
+		if m, err = s.next(byID(id), time.Now().Add(10*time.Second)); err != nil {
+			return nil, err
+		}
 	}
 	if m["type"] == "error" {
 		return nil, fmt.Errorf("%s: %v", uri, m["error"])
@@ -390,6 +420,7 @@ func (s *remoteSession) handshake(gw string) error {
 	if s.input, err = wsDial(in, 5*time.Second); err != nil {
 		return fmt.Errorf("input socket: %w", err)
 	}
+	s.draining = true
 	go s.drain(s.main, s.input)
 	return nil
 }
@@ -420,9 +451,23 @@ func (s *remoteSession) drain(main, input *wsConn) {
 	for _, c := range []*wsConn{main, input} {
 		go func(c *wsConn) {
 			for {
-				if _, err := c.read(time.Time{}); err != nil {
+				b, err := c.read(time.Time{})
+				if err != nil {
 					done <- struct{}{}
 					return
+				}
+				var m map[string]any
+				if c != main || json.Unmarshal(b, &m) != nil {
+					continue
+				}
+				s.pmu.Lock()
+				ch := s.pending[fmt.Sprint(m["id"])]
+				s.pmu.Unlock()
+				if ch != nil {
+					select {
+					case ch <- m:
+					default:
+					}
 				}
 			}
 		}(c)
@@ -434,6 +479,35 @@ func (s *remoteSession) drain(main, input *wsConn) {
 		s.reset()
 	}
 	s.mu.Unlock()
+}
+
+var mediaActions = map[string]bool{"play": true, "pause": true, "stop": true, "rewind": true, "fastForward": true}
+
+// mediaControl sends play/pause/stop... to the app's media session through
+// webOS's media controls (what LG's own apps and HA's LG integration use).
+// Apps act on these even where they ignore the PLAY/PAUSE buttons.
+func mediaControl(cfg Config, action string) error {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	remote.cfg = cfg
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if remote.main == nil {
+			if err = remote.connect(); err != nil {
+				return err
+			}
+		}
+		if _, err = remote.request("media.controls/"+action, map[string]any{}); err == nil {
+			return nil
+		}
+		var ne net.Error
+		if errors.Is(err, errNoReply) || errors.As(err, &ne) || errors.Is(err, io.EOF) || strings.Contains(err.Error(), "closed") {
+			remote.reset() // stale connection: reconnect once
+			continue
+		}
+		return err // the TV answered with an error
+	}
+	return err
 }
 
 // sendKeys presses each key in turn, pairing first if needed.
