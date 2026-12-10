@@ -249,15 +249,17 @@ func (s *remoteSession) reset() {
 	s.main, s.input = nil, nil
 }
 
-// next reads main-connection messages until one matches id (or, for the
-// registration, any of the registration replies).
-func (s *remoteSession) next(id string, deadline time.Time) (map[string]any, error) {
+// errNoReply: the gateway went quiet (as opposed to nobody accepting the prompt).
+var errNoReply = errors.New("the TV's remote-control service didn't answer")
+
+// next reads main-connection messages until one matches.
+func (s *remoteSession) next(match func(map[string]any) bool, deadline time.Time) (map[string]any, error) {
 	for {
 		b, err := s.main.read(deadline)
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
-				return nil, errRemoteTimeout
+				return nil, errNoReply
 			}
 			return nil, err
 		}
@@ -265,10 +267,22 @@ func (s *remoteSession) next(id string, deadline time.Time) (map[string]any, err
 		if json.Unmarshal(b, &m) != nil {
 			continue
 		}
-		if fmt.Sprint(m["id"]) == id {
+		if match(m) {
 			return m, nil
 		}
 	}
+}
+
+func byID(id string) func(map[string]any) bool {
+	return func(m map[string]any) bool { return fmt.Sprint(m["id"]) == id }
+}
+
+// The TV answers hello without an id; registration replies normally carry
+// register_0, but a bare "registered" is accepted too.
+func isHello(m map[string]any) bool { return m["type"] == "hello" }
+
+func isRegistration(m map[string]any) bool {
+	return fmt.Sprint(m["id"]) == "register_0" || m["type"] == "registered"
 }
 
 func (s *remoteSession) request(uri string, payload map[string]any) (map[string]any, error) {
@@ -278,7 +292,7 @@ func (s *remoteSession) request(uri string, payload map[string]any) (map[string]
 	if err := s.main.writeText(string(b)); err != nil {
 		return nil, err
 	}
-	m, err := s.next(id, time.Now().Add(10*time.Second))
+	m, err := s.next(byID(id), time.Now().Add(10*time.Second))
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +308,7 @@ func (s *remoteSession) register(signed bool) (map[string]any, error) {
 	if err := s.main.writeText(string(b)); err != nil {
 		return nil, err
 	}
-	return s.next("register_0", time.Now().Add(10*time.Second))
+	return s.next(isRegistration, time.Now().Add(10*time.Second))
 }
 
 func (s *remoteSession) connect() error {
@@ -323,7 +337,7 @@ func (s *remoteSession) handshake(gw string) error {
 	if err := s.main.writeText(`{"id":"hello","type":"hello","payload":{}}`); err != nil {
 		return err
 	}
-	if _, err := s.next("hello", time.Now().Add(10*time.Second)); err != nil {
+	if _, err := s.next(isHello, time.Now().Add(10*time.Second)); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}
 	// Newer firmware wants system info before registration.
@@ -340,7 +354,10 @@ func (s *remoteSession) handshake(gw string) error {
 	if p, _ := resp["payload"].(map[string]any); resp["type"] == "response" && p["pairingType"] == "PROMPT" {
 		logf("remote: waiting for the connection prompt on the TV to be accepted")
 		_ = toast(s.cfg, "Home Assistant wants to send remote keys. Accept the prompt on screen.")
-		resp, err = s.next("register_0", time.Now().Add(promptTimeout))
+		resp, err = s.next(isRegistration, time.Now().Add(promptTimeout))
+		if errors.Is(err, errNoReply) {
+			return errRemoteTimeout
+		}
 		if err != nil {
 			return err
 		}
