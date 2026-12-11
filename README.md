@@ -24,6 +24,7 @@ This is the TV half. The Home Assistant half is [ha-webos-bridge](https://github
 - **Volume:** step up and down, mute, and set the level when the TV owns it.
 - **Remote buttons:** arrows, OK, back, home, menu, playback and the rest of LG's buttons.
 - **Playback:** whether the app in front is playing or paused, and play, pause, stop, rewind and fast-forward through webOS's media controls.
+- **Homebrew app updates:** checks the Homebrew repository for newer versions of the apps you have, and installs them through the Homebrew Channel on request.
 - **Stays reachable when off:** with LG's *Always Ready* enabled, the TV parks in Active Standby instead of suspending, so Home Assistant can still reach it.
 - **System stats:** SoC temperature, memory, CPU load, free storage, last boot.
 - **Extras:** on-screen toasts, screenshots, reboot, and (if you allow it) raw luna calls and shell commands.
@@ -113,6 +114,7 @@ Disable autostart without uninstalling: `touch /home/root/hassbridge/disabled`
 | `toastAppId`       | `webosbrew`        | Source app ID for toasts                                                |
 | `screenshotMethod` | `DISPLAY`          | `DISPLAY` or `SCREEN`                                                   |
 | `storagePath`      | `/media/developer` | Filesystem reported as free storage                                     |
+| `homebrewRepos`    | webosbrew's        | Homebrew repositories to check for app updates, in order of preference. HTTPS only. `[]` turns update checks off |
 
 The built-in features (power, apps, inputs, volume, toasts, screenshots, reboot, Always Ready) don't go through `lunaAllow`, so you can lock raw calls down without losing anything:
 
@@ -181,6 +183,20 @@ The first time, the TV asks whether to allow remote control, and the service sho
 
 Only LG's button names are accepted (`UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `BACK`, `HOME`, `MENU`, `PLAY`, `PAUSE` and so on); anything else is refused with `400` before it reaches the TV. The registration message and button list follow [aiowebostv](https://github.com/home-assistant-libs/aiowebostv), the library behind Home Assistant's LG integration.
 
+## Homebrew app updates
+
+The Homebrew Channel only shows updates when you open it, so the service checks for you. Every six hours it reads the Homebrew repositories in `homebrewRepos` (webosbrew's by default) and compares them with the Homebrew apps installed on the TV. Home Assistant shows each app as an update with an Install button.
+
+Installing doesn't use anything new. The service asks the Homebrew Channel's own install service to do it, passing the download address and SHA-256 from the repository. The Homebrew Channel downloads the package, refuses it if the hash doesn't match, and installs it, exactly as pressing Update in the Homebrew Channel does. That includes updating the Homebrew Channel itself, which it does in a way that keeps root.
+
+It's deliberately narrow:
+
+- **Updates only.** It only updates apps that are already on the TV, and only to the version a configured repository lists. It can't install anything new, even for a paired client.
+- **HTTPS repositories only.** Packages without a valid SHA-256 or with a plain-HTTP download are ignored.
+- **Not while you're using it.** The app that's open on the TV isn't replaced, and only one update installs at a time.
+
+You trust a repository the same way the Homebrew Channel does: if it were compromised, the Channel would install the same package.
+
 ## Paths
 
 | Path                                   | Purpose                                    |
@@ -214,6 +230,8 @@ HTTPS only, TLS 1.3. Everything except `/health` and `/pair/*` needs a paired cl
 | `POST /power-off`                                                 | Standby. Never the full `shutDown`, which Wake-on-LAN can't undo |
 | `POST /volume` `{"action":"up\|down\|mute\|set","mute"?,"level"?}` | Volume; answers with the new audio state                      |
 | `POST /key` `{"keys":[…],"delay_ms"?}`                            | Presses up to 50 remote buttons in order (see above)           |
+| `GET /homebrew` `?check=1`                                        | Installed Homebrew apps and available updates. `check=1` checks the repositories now |
+| `POST /homebrew/update` `{"id"}`                                  | Updates an installed app through the Homebrew Channel. Progress shows in `/homebrew` and `/events` |
 | `POST /media` `{"action":"play\|pause\|stop\|rewind\|fastForward"}` | webOS media controls for the app in front, same permission as `/key` |
 | `POST /keep-awake` `{"enabled"}`                                  | Always Ready on or off                                         |
 | `POST /toast` `{"message"}`                                       | On-screen toast                                                |

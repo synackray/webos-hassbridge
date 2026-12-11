@@ -308,6 +308,40 @@ func (s *server) routes() http.Handler {
 		writeJSONResp(w, 200, map[string]any{"ok": true, "audio": readAudio()})
 	})))
 
+	mux.HandleFunc("/homebrew", method("GET", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		checking := false
+		if r.URL.Query().Get("check") == "1" {
+			checking = requestCheck(s.cfg)
+		}
+		snap := homebrewSnapshot()
+		snap["repos"] = homebrewRepos(s.cfg)
+		if checking {
+			snap["checking"] = true
+		}
+		writeJSONResp(w, 200, snap)
+	})))
+
+	mux.HandleFunc("/homebrew/update", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			ID    string `json:"id"`
+			Force bool   `json:"force"`
+		}
+		if !readBody(w, r, &b) {
+			return
+		}
+		st, err := startUpdate(b.ID, b.Force)
+		switch {
+		case errors.Is(err, errHBUnknown):
+			errResp(w, 404, err.Error())
+		case errors.Is(err, errHBNoUpdate), errors.Is(err, errHBInUse), errors.Is(err, errHBBusy):
+			errResp(w, 409, err.Error())
+		case err != nil:
+			errResp(w, 500, err.Error())
+		default:
+			writeJSONResp(w, 202, map[string]any{"ok": true, "id": b.ID, "installing": st})
+		}
+	})))
+
 	mux.HandleFunc("/media", method("POST", s.paired(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Action string `json:"action"`
@@ -534,6 +568,9 @@ func serve(cfg Config) error {
 		ErrorLog:          nil,
 	}
 	startWatchers()
+	if len(homebrewRepos(s.cfg)) > 0 {
+		go homebrewLoop(s.cfg)
+	}
 	logf("using %s", lunaSend)
 	logf("hassbridge %s listening on https://%s (TLS identity %s, %d paired client(s), shell %s)",
 		version, addr, formatFP(fp)[:23]+"…", len(loadClients()), map[bool]string{true: "ENABLED", false: "disabled"}[cfg.AllowShell])

@@ -36,6 +36,9 @@ type Config struct {
 	ToastAppID       string   `json:"toastAppId"`
 	ScreenshotMethod string   `json:"screenshotMethod"`
 	StoragePath      string   `json:"storagePath"`
+	// Homebrew repositories to check for app updates, in order of preference.
+	// Unset: webosbrew's repository. [] turns update checks off.
+	HomebrewRepos []string `json:"homebrewRepos,omitempty"`
 }
 
 func defaultConfig() Config {
